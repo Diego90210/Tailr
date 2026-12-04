@@ -27,9 +27,9 @@
   "counts": {
     "total": 111,
     "by_status": {
-      "pending": 78,
+      "pending": 77,
       "in_progress": 0,
-      "review": 0,
+      "review": 1,
       "blocked": 0,
       "done": 33
     },
@@ -1147,7 +1147,7 @@
       "detail": "",
       "phase": "Phase 4 — Posting analysis",
       "priority": "P0",
-      "status": "pending",
+      "status": "review",
       "estimate": "S",
       "depends_on": [
         "JD-02"

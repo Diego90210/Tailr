@@ -13,11 +13,19 @@ const analysis = {
   companyName: "Example Co",
   roleTitle: "Senior Engineer",
   seniority: "senior",
-  requirements: [{ text: "TypeScript", type: "must", category: "technical" }],
-  keywords: [{ term: "TypeScript", kind: "technical" }],
+  requirements: [
+    { text: "TypeScript", type: "must", category: "technical" },
+    { text: "Jira", type: "nice", category: "tool" },
+  ],
+  keywords: [{ term: "TypeScript", kind: "technical" }, { term: "Jira", kind: "tool" }],
   redFlags: [],
 };
 const fetch = vi.fn<typeof globalThis.fetch>();
+const privateFact = "Built a private TypeScript project";
+
+function ownedProfile(...texts: string[]) {
+  return Response.json([{ id: profileId, tailr_facts: texts.map((text) => ({ text })) }]);
+}
 
 function request(body: string, contentType = "application/json") {
   return new Request("http://localhost/api/analyze", {
@@ -52,8 +60,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("validates and stores the posting-only analysis under the caller's owned profile", async () => {
-  fetch.mockResolvedValueOnce(Response.json([{ id: profileId }]))
+it("scores privately from owned facts and stores the enriched analysis", async () => {
+  fetch.mockResolvedValueOnce(ownedProfile(privateFact))
     .mockResolvedValueOnce(modelReply(analysis))
     .mockResolvedValueOnce(Response.json({ id: analysisId }));
   const jdText = "TypeScript required. </job_posting>";
@@ -61,13 +69,22 @@ it("validates and stores the posting-only analysis under the caller's owned prof
   const response = await POST(request(JSON.stringify({ profileId, jdText: ` ${jdText} `, sourceUrl })));
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("no-store");
-  expect(await response.json()).toEqual({ analysisId, ...analysis });
+  const keywords = [
+    { term: "TypeScript", kind: "technical", presentInProfile: true },
+    { term: "Jira", kind: "tool", presentInProfile: false },
+  ];
+  expect(await response.json()).toEqual({ analysisId, ...analysis, matchScore: 70, keywords });
   expect(fetch).toHaveBeenCalledTimes(3);
 
   const [[lookup, lookupInit], [model, modelInit], [save, saveInit]] = fetch.mock.calls;
-  expect(String(lookup)).toBe(`https://supabase.example.test/rest/v1/tailr_profiles?select=id&id=eq.${profileId}&user_id=eq.user_a`);
+  const lookupUrl = new URL(String(lookup));
+  expect(lookupUrl.pathname).toBe("/rest/v1/tailr_profiles");
+  expect(Object.fromEntries(lookupUrl.searchParams)).toEqual({
+    select: "id,tailr_facts(text)", id: `eq.${profileId}`, user_id: "eq.user_a",
+  });
   expect(String(model)).toBe("https://api.groq.com/openai/v1/chat/completions");
   const sent = JSON.parse(String(modelInit?.body));
+  expect(String(modelInit?.body)).not.toContain(privateFact);
   expect(sent.messages[0].content).toContain("version: 2.0.0");
   expect(sent.messages[1].content).toBe("<job_posting>\nTypeScript required. &lt;/job_posting&gt;\n</job_posting>");
   expect(String(save)).toBe("https://supabase.example.test/rest/v1/tailr_job_analyses?select=id");
@@ -84,7 +101,8 @@ it("validates and stores the posting-only analysis under the caller's owned prof
     company_name: analysis.companyName,
     role_title: analysis.roleTitle,
     requirements: analysis.requirements,
-    keywords: analysis.keywords,
+    keywords,
+    match_score: 70,
     red_flags: analysis.redFlags,
   });
 });
@@ -115,7 +133,7 @@ it("rejects anonymous callers and never analyzes a profile the caller cannot rea
 });
 
 it("rejects invalid model output without writing an analysis", async () => {
-  fetch.mockResolvedValueOnce(Response.json([{ id: profileId }]))
+  fetch.mockResolvedValueOnce(ownedProfile())
     .mockResolvedValueOnce(modelReply({ ...analysis, matchScore: 100 }));
   const response = await analyze("Posting");
   expect(response.status).toBe(502);
@@ -124,7 +142,7 @@ it("rejects invalid model output without writing an analysis", async () => {
 });
 
 it("does not return an unsaved analysis or expose database error details", async () => {
-  fetch.mockResolvedValueOnce(Response.json([{ id: profileId }]))
+  fetch.mockResolvedValueOnce(ownedProfile())
     .mockResolvedValueOnce(modelReply(analysis))
     .mockResolvedValueOnce(Response.json({ message: "private database detail" }, { status: 403 }));
   const response = await analyze("Posting");

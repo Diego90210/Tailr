@@ -758,13 +758,20 @@ is capped at 128 KiB. Over-limit requests receive `413`.
   "roleTitle": "Ingeniero de software",
   "seniority": null,
   "requirements": [ { "text": "Node.js", "type": "must", "category": "technical" } ],
-  "keywords": [ { "term": "Node.js", "kind": "technical" } ],
+  "keywords": [ { "term": "Node.js", "kind": "technical", "presentInProfile": true } ],
+  "matchScore": 100,
   "redFlags": []
 }
 ```
 
-JD-02 uses the existing `tailr_job_analyses` columns: seniority is returned but
-not stored. Match score, keyword coverage, and confidence are not computed here.
+The server matches requirements and keywords against the caller's saved fact
+text using whole phrases, ignoring case and whitespace differences. The score
+combines the share of matched required qualifications (70%) and preferred
+qualifications (30%). If only one group exists, it gets the full weight; with
+no requirements, the score is zero. This is a text match and does not infer
+paraphrases or partial coverage. Scores and keyword coverage are stored on
+the owned analysis but never sent to the model. Seniority is returned but not
+stored. Confidence is a separate step.
 
 ### `POST /api/chat`
 ```json

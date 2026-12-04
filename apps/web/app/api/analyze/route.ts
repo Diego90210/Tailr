@@ -4,6 +4,7 @@ import { auth } from "@clerk/nextjs/server";
 import { z } from "zod/v4";
 import { PostingAnalysisSchema } from "@/lib/contracts/analysis";
 import { getProvider, routeForTask, wrapUntrusted } from "@/lib/llm";
+import { scorePosting } from "@/lib/scoring/match";
 import { createUserSupabaseClient } from "@/lib/supabase";
 
 const MAX_JD_CHARS = 20_000;
@@ -14,6 +15,10 @@ const RequestSchema = z.strictObject({
   jdText: z.string().max(MAX_JD_CHARS).trim().min(1).refine((text) => !text.includes("\0") && text.isWellFormed()),
   sourceUrl: z.string().max(2048).pipe(z.url({ protocol: /^https?$/ }))
     .transform((url) => new URL(url).href).nullish(),
+});
+const OwnedProfileSchema = z.object({
+  id: z.uuid(),
+  tailr_facts: z.array(z.object({ text: z.string() })),
 });
 
 function error(status: number, code: string) {
@@ -60,9 +65,11 @@ export async function POST(request: Request) {
     const { profileId, jdText, sourceUrl } = parsed.data;
     const supabase = await createUserSupabaseClient();
     const profile = await supabase.from("tailr_profiles")
-      .select("id").eq("id", profileId).eq("user_id", userId).maybeSingle();
+      // shortcut: one embedded read uses the API row cap; paginate if profiles exceed it.
+      .select("id,tailr_facts(text)").eq("id", profileId).eq("user_id", userId).maybeSingle();
     if (profile.error) return error(500, "analysis_failed");
     if (!profile.data) return error(404, "profile_not_found");
+    const owned = OwnedProfileSchema.parse(profile.data);
 
     const task = "analyze_jd";
     const system = await readFile("../../prompts/analyze-jd.md", "utf8");
@@ -78,11 +85,11 @@ export async function POST(request: Request) {
     }).catch(() => null);
     if (!completion) return error(502, "analysis_unavailable");
 
-    const analysis = completion.data;
+    const analysis = scorePosting(completion.data, owned.tailr_facts.map(({ text }) => text));
     // The provider call can outlive the Clerk token used for the profile lookup.
     const writer = await createUserSupabaseClient();
     const saved = await writer.from("tailr_job_analyses").insert({
-      profile_id: profile.data.id,
+      profile_id: owned.id,
       source_url: sourceUrl ?? null,
       jd_text: jdText,
       jd_hash: createHash("sha256").update(jdText).digest("hex"),
@@ -91,6 +98,7 @@ export async function POST(request: Request) {
       role_title: analysis.roleTitle,
       requirements: analysis.requirements,
       keywords: analysis.keywords,
+      match_score: analysis.matchScore,
       red_flags: analysis.redFlags,
     }).select("id").single();
     if (saved.error || !saved.data) return error(500, "analysis_failed");
